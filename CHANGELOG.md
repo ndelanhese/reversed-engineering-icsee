@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.7.4 — 2026-12-09
+
+- Keep the default menu bar camera's remote connection ready after Connect, without retaining a decoder or image while hidden. Prefer its lower bandwidth stream for the preview.
+- Resume decoding at the next keyframe. Stop and system sleep release the background connection. Disable Fast menu bar preview from the Window menu to suspend video traffic when hidden.
+
 ## 0.7.3 — 2026-11-16
 
 - Reevaluate active camera connections when the network changes, preferring local video when available and using remote access otherwise.

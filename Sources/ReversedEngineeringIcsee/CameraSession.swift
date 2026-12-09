@@ -37,6 +37,14 @@ final class CameraSession {
     private var preferredSubstream = false
     private var remoteClient: (any RemoteStreaming)?
     private var remoteDecoder: (any RemoteDecoding)?
+    private var remoteOutput: RemoteVideoOutput?
+    private var remoteSubstream = false
+    private var previewSubstreamUnavailable = false
+    private var remoteRetry: Task<Void, Never>?
+    private var remoteRetryDelay = 15
+    private var renderGeneration = UUID()
+    private var fastPreviewEnabled = false
+    private var sleeping = false
     #if REMOTE_TESTING
     var localNetworkForTesting: Bool?
     var localExecutableForTesting: String?
@@ -56,6 +64,7 @@ final class CameraSession {
     func start(camera: Camera, credentials: Credentials) {
         stop()
         localFailed = false
+        previewSubstreamUnavailable = false
         preferredSubstream = camera.substream
         request = (camera, credentials, false, true)
         controlCredentials = credentials
@@ -68,33 +77,80 @@ final class CameraSession {
         reconcileViewers()
     }
 
+    func setFastPreviewEnabled(_ enabled: Bool) {
+        guard fastPreviewEnabled != enabled else { return }
+        fastPreviewEnabled = enabled
+        reconcileViewers()
+    }
+
+    func setSleeping(_ sleeping: Bool) {
+        guard self.sleeping != sleeping else { return }
+        self.sleeping = sleeping
+        if sleeping {
+            guard request != nil else { return }
+            stopDecoder()
+            state = .suspended
+        } else {
+            reconcileViewers()
+        }
+    }
+
     func networkChanged() {
         guard request != nil else { return }
         localFailed = false
+        previewSubstreamUnavailable = false
+        remoteRetryDelay = 15
         request?.camera.substream = preferredSubstream
         stopDecoder()
         reconcileViewers()
     }
 
     private func reconcileViewers() {
-        guard let request else { return }
+        guard let request, !sleeping else { return }
         let wanted = viewers.values.max()
-        guard wanted != renderProfile || (wanted == nil && state != .suspended) else { return }
+        let substream = useRemoteSubstream(for: request.camera, profile: wanted)
+        if let remoteOutput, remoteSubstream == substream,
+           fastPreviewEnabled || (wanted != nil && wanted == renderProfile) {
+            guard wanted != renderProfile else { return }
+            stopRemoteRendering()
+            if let wanted {
+                startRemoteRendering(output: remoteOutput, hardware: request.hardware, profile: wanted)
+            } else {
+                state = .suspended
+            }
+            return
+        }
+        let warm = wanted == nil && fastPreviewEnabled && usesRemote(for: request.camera)
+        guard wanted != renderProfile || warm || remoteOutput != nil || (wanted == nil && state != .suspended) else { return }
         stopDecoder()
+        if warm {
+            usingRemote = true
+            launchRemote(camera: request.camera, credentials: request.credentials, hardware: request.hardware, profile: nil)
+            return
+        }
         guard let wanted else { state = .suspended; return }
         renderProfile = wanted
         launch(camera: request.camera, credentials: request.credentials, useSofiaQuery: request.sofia,
                hardware: request.hardware, profile: wanted)
     }
 
-    private func launch(camera: Camera, credentials: Credentials, useSofiaQuery: Bool,
-                        hardware: Bool, profile: CameraRenderProfile) {
+    private func useRemoteSubstream(for camera: Camera, profile: CameraRenderProfile?) -> Bool {
+        camera.substream || (fastPreviewEnabled && !previewSubstreamUnavailable && (profile == nil || profile == .preview))
+    }
+
+    private func usesRemote(for camera: Camera) -> Bool {
+        guard camera.remoteEnabled else { return false }
         #if REMOTE_TESTING
         let local = localNetworkForTesting ?? LocalNetwork.contains(host: camera.host)
         #else
         let local = LocalNetwork.contains(host: camera.host)
         #endif
-        usingRemote = camera.remoteEnabled && (localFailed || !local)
+        return localFailed || !local
+    }
+
+    private func launch(camera: Camera, credentials: Credentials, useSofiaQuery: Bool,
+                        hardware: Bool, profile: CameraRenderProfile) {
+        usingRemote = usesRemote(for: camera)
         if usingRemote {
             launchRemote(camera: camera, credentials: credentials, hardware: hardware, profile: profile)
             return
@@ -167,9 +223,10 @@ final class CameraSession {
         }
     }
 
-    private func launchRemote(camera: Camera, credentials: Credentials, hardware: Bool, profile: CameraRenderProfile) {
+    private func launchRemote(camera: Camera, credentials: Credentials, hardware: Bool, profile: CameraRenderProfile?) {
         do {
-            let configuration = try RemoteLiveConfiguration(serial: camera.remoteSerial, channel: camera.channel, substream: camera.substream,
+            remoteSubstream = useRemoteSubstream(for: camera, profile: profile)
+            let configuration = try RemoteLiveConfiguration(serial: camera.remoteSerial, channel: camera.channel, substream: remoteSubstream,
                                                             username: credentials.username, password: credentials.password)
             let token = generation
             let client: any RemoteStreaming
@@ -178,55 +235,77 @@ final class CameraSession {
             #else
             client = RemoteLiveClient(configuration: configuration)
             #endif
-            let (frames, continuation) = AsyncStream<Data>.makeStream(bufferingPolicy: .bufferingNewest(1))
-            let callback: @Sendable (Data) -> Void = { data in continuation.yield(data) }
-            let decoder: any RemoteDecoding
-            #if REMOTE_TESTING
-            decoder = remoteDecoderFactoryForTesting?(hardware, callback) ?? RemoteDecoder(width: profile.width, fps: profile.fps, hardware: hardware, onFrame: callback)
-            #else
-            decoder = RemoteDecoder(width: profile.width, fps: profile.fps, hardware: hardware, onFrame: callback)
-            #endif
-            remoteClient = client; remoteDecoder = decoder
-            state = .connecting
-            remoteFrames = Task { [weak self] in
-                for await frame in frames {
-                    guard !Task.isCancelled else { return }
-                    self?.receive(frame, token: token)
-                }
+            let output = RemoteVideoOutput()
+            remoteClient = client
+            remoteOutput = output
+            if let profile {
+                startRemoteRendering(output: output, hardware: hardware, profile: profile)
+            } else {
+                state = .suspended
             }
             remoteReader = Task.detached(priority: .userInitiated) { [weak self] in
                 var message: String?
                 var decoderFailed = false
                 var streamUnavailable = false
                 var authenticationFailed = false
-                do { try client.run { codec, data in try decoder.write(codec: codec, data: data) } }
+                do { try client.run { codec, data, keyFrame in try output.write(codec: codec, data: data, keyFrame: keyFrame) } }
                 catch RemoteProtocolError.authentication { authenticationFailed = true; message = String(localized: "The camera rejected its local username or password.") }
                 catch RemoteDecoderError.failed { decoderFailed = true }
                 catch RemoteProtocolError.streamUnavailable { streamUnavailable = true }
                 catch is CancellationError { }
                 catch { message = String(localized: "Remote connection ended. Check the camera and credentials, then reconnect.") }
-                decoder.stop()
-                continuation.finish()
                 await self?.remoteEnded(token: token, message: message, decoderFailed: decoderFailed, streamUnavailable: streamUnavailable, authenticationFailed: authenticationFailed)
             }
-            #if REMOTE_TESTING
-            monitor(token: token, startupTimeout: remoteStartupTimeoutForTesting ?? .seconds(45))
-            #else
-            monitor(token: token, startupTimeout: .seconds(45))
-            #endif
         } catch {
             stop()
             state = .failed(String(localized: "Invalid remote camera settings."))
         }
     }
 
+    private func startRemoteRendering(output: RemoteVideoOutput, hardware: Bool, profile: CameraRenderProfile) {
+        let (stream, continuation) = AsyncStream<Data>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        let callback: @Sendable (Data) -> Void = { continuation.yield($0) }
+        let decoder: any RemoteDecoding
+        #if REMOTE_TESTING
+        decoder = remoteDecoderFactoryForTesting?(hardware, callback)
+            ?? RemoteDecoder(width: profile.width, fps: profile.fps, hardware: hardware, quickStart: profile == .preview, onFrame: callback)
+        #else
+        decoder = RemoteDecoder(width: profile.width, fps: profile.fps, hardware: hardware, quickStart: profile == .preview, onFrame: callback)
+        #endif
+        remoteDecoder = decoder
+        renderProfile = profile
+        output.attach(decoder)
+        state = .connecting
+        let token = generation, render = renderGeneration
+        remoteFrames = Task { [weak self] in
+            defer { continuation.finish() }
+            for await frame in stream {
+                guard !Task.isCancelled, let self, self.renderGeneration == render else { return }
+                self.receive(frame, token: token)
+            }
+        }
+        #if REMOTE_TESTING
+        monitor(token: token, startupTimeout: remoteStartupTimeoutForTesting ?? .seconds(45))
+        #else
+        monitor(token: token, startupTimeout: .seconds(45))
+        #endif
+    }
+
     private func remoteEnded(token: UUID, message: String?, decoderFailed: Bool, streamUnavailable: Bool, authenticationFailed: Bool) {
         guard generation == token else { return }
         if streamUnavailable, frames == 0, request?.camera.substream == false {
-            request?.camera.substream = true
-            stopDecoder()
-            reconcileViewers()
-            return
+            if !remoteSubstream, !previewSubstreamUnavailable {
+                request?.camera.substream = true
+                stopDecoder()
+                reconcileViewers()
+                return
+            }
+            if remoteSubstream, !previewSubstreamUnavailable {
+                previewSubstreamUnavailable = true
+                stopDecoder()
+                reconcileViewers()
+                return
+            }
         }
         if decoderFailed, frames == 0, request?.hardware == true {
             request?.hardware = false
@@ -234,8 +313,25 @@ final class CameraSession {
             reconcileViewers()
             return
         }
+        let wasHidden = renderProfile == nil
         if authenticationFailed { stop() } else { stopDecoder() }
+        if wasHidden, fastPreviewEnabled, !authenticationFailed {
+            state = .suspended
+            scheduleRemoteRetry()
+            return
+        }
         state = .failed(message ?? String(localized: "Remote connection ended. Check the camera and credentials, then reconnect."))
+    }
+
+    private func scheduleRemoteRetry() {
+        let delay = remoteRetryDelay
+        remoteRetryDelay = min(delay * 2, 120)
+        remoteRetry = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(delay))
+            guard !Task.isCancelled, let self else { return }
+            self.remoteRetry = nil
+            self.reconcileViewers()
+        }
     }
 
     private func monitor(token: UUID, startupTimeout: Duration = .seconds(20)) {
@@ -267,7 +363,10 @@ final class CameraSession {
         guard generation == token, let next = NSImage(data: data) else { return }
         image = next
         frames += 1
-        if state != .live { state = .live }
+        if state != .live {
+            remoteRetryDelay = 15
+            state = .live
+        }
         lastFrameAt = .now
     }
     private func ended(token: UUID, failure: DecoderFailure?) {
@@ -299,23 +398,32 @@ final class CameraSession {
     func stop() {
         request = nil
         controlCredentials = nil
+        remoteRetryDelay = 15
         stopDecoder()
         state = .stopped
     }
     private func stopDecoder() {
         generation = UUID()
         remoteClient?.cancel(); remoteClient = nil
-        remoteDecoder?.stop(); remoteDecoder = nil
         remoteReader?.cancel(); remoteReader = nil
-        remoteFrames?.cancel(); remoteFrames = nil
-        deadline?.cancel()
-        deadline = nil
+        remoteRetry?.cancel(); remoteRetry = nil
+        stopRemoteRendering()
+        remoteOutput = nil
         reader?.cancel()
         reader = nil
         diagnosticReader?.cancel()
         diagnosticReader = nil
         if let process, process.isRunning { process.terminate() }
         process = nil
+    }
+
+    private func stopRemoteRendering() {
+        renderGeneration = UUID()
+        remoteOutput?.attach(nil)
+        remoteDecoder = nil
+        remoteFrames?.cancel(); remoteFrames = nil
+        deadline?.cancel()
+        deadline = nil
         image = nil
         frames = 0
         lastFrameAt = nil

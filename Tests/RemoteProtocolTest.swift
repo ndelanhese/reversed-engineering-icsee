@@ -10,7 +10,7 @@ struct RemoteProtocolTest {
         precondition((try? RemoteLiveConfiguration(serial: serial, channel: 0, substream: true, username: "admin", password: "example")) == nil)
         let cancelled = RemoteLiveClient(configuration: configuration)
         cancelled.cancel()
-        do { try cancelled.run { _, _ in }; preconditionFailure("cancelled session started") }
+        do { try cancelled.run { _, _, _ in }; preconditionFailure("cancelled session started") }
         catch is CancellationError { }
         let decoder = RemoteDecoder(width: 480, fps: 5) { _ in }
         do { try decoder.write(codec: 99, data: Data([0])); preconditionFailure("unknown codec accepted") }
@@ -104,7 +104,7 @@ struct RemoteProtocolTest {
         let firstMedia = try media.append(Data([9, 8, 7]) + key.prefix(12))
         precondition(firstMedia.isEmpty)
         let secondMedia = try media.append(Data(key.dropFirst(12)))
-        precondition(secondMedia.count == 1 && secondMedia[0].codec == 3 && secondMedia[0].payload == Data([0xaa, 0xbb, 0xcc]))
+        precondition(secondMedia.count == 1 && secondMedia[0].keyFrame && secondMedia[0].codec == 3 && secondMedia[0].payload == Data([0xaa, 0xbb, 0xcc]))
         let delta = Data([0, 0, 1, 0xfd, 2, 0, 0, 0, 0xdd, 0xee])
         let thirdMedia = try media.append(delta)
         precondition(thirdMedia.count == 1 && thirdMedia[0].payload == Data([0xdd, 0xee]))

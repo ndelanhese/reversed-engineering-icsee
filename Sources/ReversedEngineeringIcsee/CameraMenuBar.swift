@@ -76,6 +76,9 @@ final class CameraMenuBar: NSObject, NSPopoverDelegate {
         popover.delegate = self
         popover.contentSize = NSSize(width: 420, height: 280)
         popover.contentViewController = NSHostingController(rootView: CameraMenuBarPreview(store: store, menuBar: self))
+        let power = NSWorkspace.shared.notificationCenter
+        power.addObserver(self, selector: #selector(powerChanged(_:)), name: NSWorkspace.willSleepNotification, object: nil)
+        power.addObserver(self, selector: #selector(powerChanged(_:)), name: NSWorkspace.didWakeNotification, object: nil)
         // Pin before the camera picker moves the pointer outside the panel.
         clickMonitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { [weak self] event in
             MainActor.assumeIsolated {
@@ -85,6 +88,7 @@ final class CameraMenuBar: NSObject, NSPopoverDelegate {
         }
     }
     func uninstall() {
+        NSWorkspace.shared.notificationCenter.removeObserver(self)
         showTask?.cancel(); closeTask?.cancel()
         showTask = nil; closeTask = nil
         popover.close()
@@ -96,6 +100,10 @@ final class CameraMenuBar: NSObject, NSPopoverDelegate {
         if let statusItem { NSStatusBar.system.removeStatusItem(statusItem) }
         statusItem = nil
         overButton = false; overPreview = false; pinned = false
+    }
+    @objc private func powerChanged(_ notification: Notification) {
+        let sleeping = notification.name == NSWorkspace.willSleepNotification
+        for session in store.sessions.values { session.setSleeping(sleeping) }
     }
     @objc func mouseEntered(with event: NSEvent) { pointerEnteredStatusItem() }
     @objc func mouseExited(with event: NSEvent) { pointerExitedStatusItem() }

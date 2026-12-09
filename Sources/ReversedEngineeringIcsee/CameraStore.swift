@@ -88,6 +88,7 @@ final class CameraStore {
     var cameras: [Camera]
     var sessions: [UUID: CameraSession] = [:]
     private(set) var menuBarCameraID: UUID?
+    private(set) var fastPreviewEnabled: Bool
     var menuBarCamera: Camera? { cameras.first { $0.id == menuBarCameraID } ?? cameras.first }
     private let defaults: UserDefaults
     @ObservationIgnored private let networkMonitor = NWPathMonitor()
@@ -95,6 +96,7 @@ final class CameraStore {
     @ObservationIgnored private var networkChangeTask: Task<Void, Never>?
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
+        fastPreviewEnabled = defaults.object(forKey: "fastPreviewEnabled") as? Bool ?? true
         if let data = defaults.data(forKey: "cameras"),
            let saved = try? JSONDecoder().decode([Camera].self, from: data) {
             cameras = saved
@@ -105,6 +107,7 @@ final class CameraStore {
         let savedPreview = defaults.string(forKey: "menuBarCameraID").flatMap(UUID.init(uuidString:))
         menuBarCameraID = cameras.contains { $0.id == savedPreview } ? savedPreview : cameras.first?.id
         persistMenuBarCamera()
+        updateFastPreviewCamera()
         persist()
         networkMonitor.pathUpdateHandler = { [weak self] path in
             Task { @MainActor [weak self] in self?.networkPathChanged(path) }
@@ -127,6 +130,20 @@ final class CameraStore {
         guard cameras.contains(where: { $0.id == id }) else { return }
         menuBarCameraID = id
         persistMenuBarCamera()
+        updateFastPreviewCamera()
+    }
+    func setFastPreviewEnabled(_ enabled: Bool) {
+        fastPreviewEnabled = enabled
+        defaults.set(enabled, forKey: "fastPreviewEnabled")
+        updateFastPreviewCamera()
+    }
+    private func updateFastPreviewCamera() {
+        let selected = fastPreviewEnabled ? menuBarCamera?.id : nil
+        // Release the old default before the new one starts warming up.
+        for (id, session) in sessions where id != selected {
+            session.setFastPreviewEnabled(false)
+        }
+        if let selected { sessions[selected]?.setFastPreviewEnabled(true) }
     }
     private func persistMenuBarCamera() {
         if let menuBarCameraID { defaults.set(menuBarCameraID.uuidString, forKey: "menuBarCameraID") }
@@ -150,6 +167,7 @@ final class CameraStore {
         if menuBarCameraID == camera.id {
             menuBarCameraID = cameras.first?.id
             persistMenuBarCamera()
+            updateFastPreviewCamera()
         }
         CredentialStore.remove(camera.id)
         persist()

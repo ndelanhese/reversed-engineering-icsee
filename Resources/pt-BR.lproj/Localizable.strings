@@ -316,3 +316,5 @@
 
 "Allow remote access" = "Permitir acesso remoto";
 "The local IP is used on the same network; otherwise the app connects remotely. Find the serial number in iCSee device information." = "O IP local é usado na mesma rede; caso contrário, o app conecta remotamente. Encontre o número de série nas informações do dispositivo no iCSee.";
+
+"Fast menu bar preview" = "Preview rápido na barra de menus";
