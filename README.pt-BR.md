@@ -139,6 +139,8 @@ Passe o mouse sobre o ícone de lente na barra de menus do macOS para ver a câm
 
 Escolha **Câmera da prévia** no painel ou **⋯ → Usar na prévia da barra de menus** no cartão da câmera. A escolha permanece entre aberturas do app. Renomear preserva a seleção; excluir a câmera selecionada escolhe outra câmera salva.
 
+Depois de **Connect**, o modo rápido mantém pronta apenas a sessão remota da câmera padrão da barra de menus enquanto o Mac estiver acordado. Ele prefere o fluxo de menor largura de banda. Com as janelas fechadas, o app continua recebendo vídeo comprimido, libera o decodificador e descarta as imagens. Ao reabrir, começa a partir de um novo quadro-chave. Desative o modo rápido no menu **Janela** para interromper o tráfego de vídeo ao fechar a última visualização.
+
 A prévia compartilha uma sessão por câmera com a grade e os popups. Sozinha, usa imagens de 480 pixels de largura a 5 FPS; cartões da grade usam 800 pixels / 5 FPS; cinema, popups e tela cheia mantêm o limite anterior de 1280 pixels / 15 FPS. Câmeras ocultas encerram o decodificador e liberam o frame atual. Passar o mouse retoma uma câmera já conectada com credenciais mantidas em memória; não acessa o Keychain nem autentica câmera desconectada. Clique no ícone do app no Dock para reabrir a janela principal. Controles, gravações e visualizações ampliadas ficam no app principal. Veja [comportamento e medições de recursos](docs/PERFORMANCE.md).
 
 ## Controles da câmera

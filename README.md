@@ -31,6 +31,8 @@ It is a small, unofficial interoperability project. It does not embed the Androi
 
 The interface follows your macOS preferred app language: **English or Brazilian Portuguese**, with English as the development-language fallback when no preferred supported language matches. macOS per-app language preferences are respected. Quit and reopen the app after changing its language in **System Settings → General → Language & Region → Applications**. User-entered camera names are preserved.
 
+After **Connect**, fast preview keeps only the default menu bar camera's remote session ready while the Mac is awake. It prefers the camera's lower bandwidth stream. With no viewer open, the app keeps receiving compressed video, releases the decoder and discards the images. Reopening starts from a fresh keyframe. Disable **Window → Fast menu bar preview** to stop all video traffic when the last viewer closes.
+
 Live output depends on the visible view: preview 480 pixels / 5 FPS, grid cards 800 pixels / 5 FPS, and cinema/floating/fullscreen up to 1280 pixels / 15 FPS. Hidden viewers pause decoding. Recorded video uses a separate native player at its stored resolution/cadence. Remote access currently supports live video only; camera controls and SD-card history require local network access or a separately configured VPN. Live/two-way audio, Mac-side live recording and cloud-account login are not implemented. P2P compatibility depends on the camera and vendor service.
 
 ## Download and install

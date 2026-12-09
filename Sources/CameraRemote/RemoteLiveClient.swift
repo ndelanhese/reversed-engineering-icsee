@@ -3,7 +3,7 @@ import Darwin
 
 protocol RemoteStreaming: Sendable {
     func cancel()
-    func run(onFrame: (UInt8, Data) throws -> Void) throws
+    func run(onFrame: (UInt8, Data, Bool) throws -> Void) throws
 }
 
 final class RemoteLiveClient: RemoteStreaming, @unchecked Sendable {
@@ -49,7 +49,7 @@ final class RemoteLiveClient: RemoteStreaming, @unchecked Sendable {
     private func checkCancellation() throws {
         if lock.withLock({ cancelled }) { throw CancellationError() }
     }
-    func run(onFrame: (UInt8, Data) throws -> Void) throws {
+    func run(onFrame: (UInt8, Data, Bool) throws -> Void) throws {
         try checkCancellation()
         mark("bootstrap")
         let bootstrap = try exchange("secu100.net", 7999, RemoteProtocol.bootstrapRequest())
@@ -259,7 +259,7 @@ final class RemoteLiveClient: RemoteStreaming, @unchecked Sendable {
         while true {
             let frame = try message(1412, timeout: 20)
             guard Self.uint32(frame, at: 4) == session else { throw RemoteProtocolError.invalidResponse }
-            for sample in try media.append(Data(frame.dropFirst(20))) { try onFrame(sample.codec, sample.payload) }
+            for sample in try media.append(Data(frame.dropFirst(20))) { try onFrame(sample.codec, sample.payload, sample.keyFrame) }
         }
     }
 

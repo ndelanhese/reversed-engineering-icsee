@@ -239,10 +239,10 @@ enum RemoteProtocol {
         private var codec: UInt8?
         private let keyMarker = Data([0, 0, 1, 0xfc])
 
-        mutating func append(_ data: Data) throws -> [(codec: UInt8, payload: Data)] {
+        mutating func append(_ data: Data) throws -> [(codec: UInt8, payload: Data, keyFrame: Bool)] {
             guard data.count <= 2 * 1024 * 1024, buffer.count <= 16 * 1024 * 1024 - data.count else { throw RemoteProtocolError.invalidResponse }
             buffer.append(data)
-            var frames: [(codec: UInt8, payload: Data)] = []
+            var frames: [(codec: UInt8, payload: Data, keyFrame: Bool)] = []
             if codec == nil {
                 guard let marker = buffer.range(of: keyMarker) else {
                     if buffer.count > 3 { buffer = Data(buffer.suffix(3)) }
@@ -272,7 +272,7 @@ enum RemoteProtocol {
                     codec = format
                 }
                 if (kind == 0xfc || kind == 0xfd), let codec {
-                    frames.append((codec, Data(buffer.dropFirst(headerSize).prefix(length))))
+                    frames.append((codec, Data(buffer.dropFirst(headerSize).prefix(length)), kind == 0xfc))
                 }
                 buffer = Data(buffer.dropFirst(headerSize + length))
             }

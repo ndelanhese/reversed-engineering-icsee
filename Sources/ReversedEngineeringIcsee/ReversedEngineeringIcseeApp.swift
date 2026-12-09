@@ -14,6 +14,10 @@ struct ReversedEngineeringIcseeApp: App {
         .commands {
             CommandGroup(replacing: .newItem) {}
             CommandGroup(after: .windowArrangement) {
+                Toggle("Fast menu bar preview", isOn: Binding(
+                    get: { store.fastPreviewEnabled },
+                    set: { store.setFastPreviewEnabled($0) }
+                ))
                 Button("Full screen") { NSApp.keyWindow?.toggleFullScreen(nil) }
                     .keyboardShortcut("f", modifiers: [.control, .command])
             }

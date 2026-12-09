@@ -41,7 +41,7 @@ import Darwin
         let started = Date()
         var frames = 0
         do {
-            try client.run { _, _ in
+            try client.run { _, _, _ in
                 frames += 1
                 if Date().timeIntervalSince(started) > 5 { client.cancel() }
             }

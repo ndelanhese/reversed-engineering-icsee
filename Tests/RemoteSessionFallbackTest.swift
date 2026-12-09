@@ -5,9 +5,9 @@ private final class FakeStream: RemoteStreaming, @unchecked Sendable {
     private let lock = NSLock()
     private var stopped = false
     func cancel() { lock.withLock { stopped = true } }
-    func run(onFrame: (UInt8, Data) throws -> Void) throws {
+    func run(onFrame: (UInt8, Data, Bool) throws -> Void) throws {
         while !lock.withLock({ stopped }) {
-            try onFrame(3, Data([1]))
+            try onFrame(3, Data([1]), true)
             Thread.sleep(forTimeInterval: 0.05)
         }
         throw CancellationError()
@@ -16,13 +16,13 @@ private final class FakeStream: RemoteStreaming, @unchecked Sendable {
 
 private final class RejectMainStream: RemoteStreaming, @unchecked Sendable {
     func cancel() { }
-    func run(onFrame: (UInt8, Data) throws -> Void) throws { throw RemoteProtocolError.streamUnavailable }
+    func run(onFrame: (UInt8, Data, Bool) throws -> Void) throws { throw RemoteProtocolError.streamUnavailable }
 }
 private final class FailStream: RemoteStreaming, @unchecked Sendable {
     let authentication: Bool
     init(authentication: Bool = false) { self.authentication = authentication }
     func cancel() { }
-    func run(onFrame: (UInt8, Data) throws -> Void) throws {
+    func run(onFrame: (UInt8, Data, Bool) throws -> Void) throws {
         if authentication { throw RemoteProtocolError.authentication }
         throw RemoteProtocolError.unavailable
     }
@@ -48,6 +48,51 @@ private final class FakeDecoder: RemoteDecoding, @unchecked Sendable {
                                             samplesPerPixel: 3, hasAlpha: false, isPlanar: false, colorSpaceName: .deviceRGB,
                                             bytesPerRow: 0, bitsPerPixel: 0),
               let jpeg = bitmap.representation(using: .jpeg, properties: [:]) else { exit(2) }
+
+        let warm = CameraSession()
+        warm.setFastPreviewEnabled(true)
+        warm.localNetworkForTesting = false
+        var connections = 0
+        var decoderCreations = 0
+        warm.remoteClientFactoryForTesting = { _ in connections += 1; return FakeStream() }
+        warm.remoteDecoderFactoryForTesting = { _, callback in
+            decoderCreations += 1
+            return FakeDecoder(output: jpeg, callback: callback)
+        }
+        let preview = UUID()
+        warm.updateViewer(preview, profile: .preview)
+        warm.start(camera: Camera(name: "Warm preview", host: "", remoteEnabled: true, remoteSerial: "1234567890abcdef"), credentials: Credentials(username: "fixture", password: "fixture"))
+        for _ in 0..<20 { try await Task.sleep(for: .milliseconds(50)); if warm.state == .live { break } }
+        guard warm.state == .live else { print("FAIL: initial preview did not connect"); exit(1) }
+        warm.updateViewer(preview, profile: nil)
+        guard warm.state == .suspended, warm.image == nil else { print("FAIL: closing the preview kept decoded video"); exit(1) }
+        warm.updateViewer(preview, profile: .preview)
+        for _ in 0..<20 { try await Task.sleep(for: .milliseconds(50)); if warm.state == .live { break } }
+        guard warm.state == .live, connections == 1, decoderCreations == 2 else {
+            print("FAIL: reopened preview created another remote connection", connections, decoderCreations)
+            exit(1)
+        }
+        warm.updateViewer(preview, profile: nil)
+        warm.setSleeping(true)
+        warm.setSleeping(false)
+        try await Task.sleep(for: .milliseconds(150))
+        guard connections == 2, decoderCreations == 2, warm.image == nil else {
+            print("FAIL: waking did not warm a fresh connection with no decoder"); exit(1)
+        }
+        warm.setFastPreviewEnabled(false)
+        warm.updateViewer(preview, profile: .preview)
+        for _ in 0..<20 { try await Task.sleep(for: .milliseconds(50)); if warm.state == .live { break } }
+        guard connections == 3, decoderCreations == 3 else {
+            print("FAIL: opting out left the remote connection open"); exit(1)
+        }
+        warm.setFastPreviewEnabled(true)
+        warm.stop()
+        let attemptsAtStop = connections
+        warm.setSleeping(true)
+        warm.setSleeping(false)
+        warm.networkChanged()
+        guard connections == attemptsAtStop, warm.state == .stopped else { print("FAIL: Stop left the remote preview enabled"); exit(1) }
+        print("PASS: closing preview releases its decoder and reopening reuses the remote connection")
         let session = CameraSession()
         var attempts: [Bool] = []
         session.remoteStartupTimeoutForTesting = .seconds(1)
